@@ -1,0 +1,9 @@
+{
+  "legalName": "[COMPANY LEGAL NAME]",
+  "jurisdiction": "[JURISDICTION, e.g. Republic of South Sudan]",
+  "address": "[REGISTERED ADDRESS], South Sudan",
+  "contactEmail": "hello@your-domain.example",
+  "privacyEmail": "privacy@your-domain.example",
+  "securityEmail": "security@your-domain.example",
+  "social": { "tiktok": "", "facebook": "", "instagram": "", "x": "" }
+}

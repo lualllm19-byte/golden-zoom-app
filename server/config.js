@@ -1,0 +1,31 @@
+'use strict';
+const path = require('node:path');
+const crypto = require('node:crypto');
+const e = process.env;
+const prod = e.NODE_ENV === 'production';
+const root = path.resolve(__dirname, '..');
+const list = (s, d) => new Set((s || d).split(',').map((x) => x.trim().toUpperCase()).filter(Boolean));
+
+const cfg = Object.freeze({
+  prod,
+  root,
+  port: Number(e.PORT) || 8080,
+  host: e.HOST || '0.0.0.0',
+  dataDir: path.resolve(e.DATA_DIR || path.join(root, 'data')),
+  distDir: path.resolve(e.DIST_DIR || path.join(root, 'dist')),
+  baseUrl: (e.BASE_URL || 'http://localhost:8080').replace(/\/+$/, ''),
+  secret: e.APP_SECRET || (prod ? '' : crypto.randomBytes(32).toString('hex')),
+  trustProxy: e.TRUST_PROXY === '1',
+  ipHeader: (e.IP_HEADER || 'x-forwarded-for').toLowerCase(),
+  countryHeader: (e.COUNTRY_HEADER || 'cf-ipcountry').toLowerCase(),
+  cookieSecure: prod || e.COOKIE_SECURE === '1',
+  ratesUrl: e.RATES_URL || 'https://open.er-api.com/v6/latest/USD',
+  disableRatesFetch: e.DISABLE_RATES_FETCH === '1',
+  unreliable: list(e.UNRELIABLE_CURRENCIES, 'SSP,SDG,SYP,LBP,VES,ZWL,YER,CUP,IRR,ARS'),
+  mail: { url: e.MAIL_API_URL || '', key: e.MAIL_API_KEY || '', from: e.MAIL_FROM || '' },
+  scryptN: Number(e.SCRYPT_N) || 32768,
+});
+
+if (prod && cfg.secret.length < 32) throw new Error('APP_SECRET must be set (32+ characters) in production');
+if (prod && !/^https:\/\//.test(cfg.baseUrl)) throw new Error('BASE_URL must start with https:// in production');
+module.exports = cfg;

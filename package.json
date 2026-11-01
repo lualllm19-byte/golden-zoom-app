@@ -1,0 +1,18 @@
+{
+  "name": "golden-zoom",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Golden Zoom website and platform",
+  "license": "UNLICENSED",
+  "engines": { "node": ">=22.5" },
+  "scripts": {
+    "build": "node site/build.js",
+    "start": "node --disable-warning=ExperimentalWarning server/index.js",
+    "dev": "NODE_ENV=development node --disable-warning=ExperimentalWarning server/index.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "seed-demo": "node --disable-warning=ExperimentalWarning scripts/seed-demo.js",
+    "create-master": "node --disable-warning=ExperimentalWarning server/cli.js create-master"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}

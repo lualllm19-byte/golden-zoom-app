@@ -1,0 +1,19 @@
+# Single-server setup: app + automatic HTTPS (Caddy). Put your CDN (e.g. Cloudflare) in front of it.
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes: ["gzdata:/data"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    expose: ["8080"]
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddydata:/data"]
+    depends_on: [app]
+volumes: { gzdata: {}, caddydata: {} }

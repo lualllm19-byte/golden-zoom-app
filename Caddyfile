@@ -1,0 +1,7 @@
+www.your-domain.example {
+  encode zstd gzip
+  reverse_proxy app:8080
+}
+your-domain.example {
+  redir https://www.your-domain.example{uri} permanent
+}
