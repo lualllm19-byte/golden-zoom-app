@@ -18,7 +18,7 @@ WORKDIR /app
 
 # Copy dependency manifests and install all dependencies (including devDependencies)
 COPY package*.json ./
-RUN npm ci
+RUN npm install
 
 # Copy full source code and build assets
 COPY . .
