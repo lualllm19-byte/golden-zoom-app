@@ -32,7 +32,7 @@ WORKDIR /app
 
 # Copy production dependencies and built dist output from builder
 COPY package*.json ./
-RUN npm ci --only=production
+RUN npm install --only=production
 
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server ./server
