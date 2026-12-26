@@ -140,13 +140,24 @@ if (document.body.dataset.page !== 'dashboard') (async () => {
     },
   };
 
-  /* examples: open the picture on top of the page; without a script the link opens the file */
+  /* examples: "See more examples" opens the rest of the group; a picture opens large, with the whole group one press away */
+  $$('.more').forEach((b) => { b.onclick = () => {
+    const box = b.closest('.ex').querySelector('.shots'), open = box.classList.toggle('all');
+    b.textContent = open ? T('Show fewer', 'عرض أقل') : T('See more examples', 'شاهد المزيد من الأمثلة'); b.setAttribute('aria-expanded', open);
+    if (!open) box.closest('.ex').scrollIntoView({ block: 'start' });
+  }; });
   D.addEventListener('click', (e) => {
-    const a = e.target.closest?.('a.zoom'); if (!a || e.ctrlKey || e.metaKey || !window.HTMLDialogElement) return;
+    const a = e.target.closest?.('a.zoom'); if (!a || e.ctrlKey || e.metaKey || !window.HTMLDialogElement) return; // without a script the link opens the file
     e.preventDefault();
-    const d = D.createElement('dialog'), i = new Image(), p = D.createElement('p'), b = D.createElement('button');
-    d.className = 'view'; i.src = a.href; i.alt = $('img', a).alt; p.textContent = $('b', a.parentNode).textContent; b.className = 'btn'; b.textContent = T('Close', 'إغلاق');
-    d.append(i, p, b); D.body.append(d); d.addEventListener('close', () => { d.remove(); a.focus(); }); d.addEventListener('click', (x) => { if (x.target !== i) d.close(); }); d.showModal();
+    const all = [...a.closest('.shots').querySelectorAll('a.zoom')]; let n = all.indexOf(a);
+    const d = D.createElement('dialog'), i = new Image(), p = D.createElement('p'), bar = D.createElement('div');
+    const show = (k) => { n = (k + all.length) % all.length; const x = all[n]; i.src = x.href; i.alt = $('img', x).alt; p.textContent = `${$('b', x.parentNode).textContent} (${n + 1}/${all.length})`; };
+    const btn = (t, c, f) => { const b = D.createElement('button'); b.type = 'button'; b.className = c; b.textContent = t; b.onclick = f; bar.append(b); };
+    btn(T('Previous', 'السابق'), 'btn line', () => show(n - 1)); btn(T('Close', 'إغلاق'), 'btn', () => d.close()); btn(T('Next', 'التالي'), 'btn line', () => show(n + 1));
+    d.className = 'view'; d.setAttribute('aria-label', T('Examples', 'أمثلة')); d.append(i, p, bar); D.body.append(d); show(n);
+    d.addEventListener('close', () => { d.remove(); a.focus(); }); d.addEventListener('click', (x) => { if (x.target === d) d.close(); });
+    d.addEventListener('keydown', (x) => { const s = D.dir === 'rtl' ? -1 : 1; if (x.key === 'ArrowRight') show(n + s); if (x.key === 'ArrowLeft') show(n - s); });
+    d.showModal();
   });
 
   await loadMe();
