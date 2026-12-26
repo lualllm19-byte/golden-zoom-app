@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const cfg = require('./config');
-const { db, now } = require('./db');
+const { db, now, ready, kind, close } = require('./db');
 const { HttpError } = require('./security');
 const api = require('./api');
 
@@ -18,7 +18,7 @@ const CSP = ["default-src 'none'", "script-src 'self'", "style-src 'self'", "img
   "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'", "object-src 'none'", ...(cfg.prod ? ['upgrade-insecure-requests'] : [])].join('; ');
 const SEC = {
   'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()', 'Cross-Origin-Opener-Policy': 'same-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()', 'Cross-Origin-Opener-Policy': 'same-origin',
   'Cross-Origin-Resource-Policy': 'same-origin', 'X-DNS-Prefetch-Control': 'off', 'X-Permitted-Cross-Domain-Policies': 'none',
   ...(cfg.prod ? { 'Strict-Transport-Security': 'max-age=63072000; includeSubDomains; preload' } : {}),
 };
@@ -106,10 +106,11 @@ function serveStatic(req, res, pathname) {
   if (serveFile(req, res, file)) return;
   if (!serveFile(req, res, path.join(cfg.distDir, '404.html'), 404)) send(res, 404, { 'Content-Type': 'text/plain' }, 'Not found');
 }
-function serveMedia(req, res, name) {
+async function serveMedia(req, res, name) {
   if (!/^[a-f0-9]{32}\.(jpg|png|webp)$/.test(name)) return sendJson(res, 404, { error: 'not_found' });
-  let data;
-  try { data = fs.readFileSync(path.join(cfg.dataDir, 'uploads', name)); } catch { return sendJson(res, 404, { error: 'not_found' }); }
+  const row = await db.prepare('SELECT body FROM media WHERE name=?').get(name);
+  if (!row) return sendJson(res, 404, { error: 'not_found' });
+  const data = Buffer.from(row.body);
   send(res, 200, { 'Content-Type': TYPES[path.extname(name)], 'Content-Length': data.length, 'Cache-Control': 'public, max-age=31536000, immutable', 'Content-Security-Policy': "default-src 'none'; sandbox" }, req.method === 'HEAD' ? undefined : data);
 }
 
@@ -122,7 +123,7 @@ async function onRequest(req, res) {
     pathname = url.pathname;
     res.on('finish', () => { status = res.statusCode; });
     if (!['GET', 'HEAD', 'POST', 'PATCH', 'DELETE'].includes(req.method)) return sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET, HEAD, POST, PATCH, DELETE' });
-    if (pathname === '/healthz') return sendJson(res, 200, { ok: true });
+    if (pathname === '/healthz') { await db.prepare('SELECT 1 AS ok').get(); return sendJson(res, 200, { ok: true, database: kind }); }
     if (pathname.startsWith('/api/')) {
       const c = { req, res, method: req.method, path: pathname.slice(4), query: url.searchParams, ip: clientIp(req), country: countryOf(req), cookies: [], status: 0, cache: null };
       c.readBody = async () => { c.body = await readBody(req, c.bodyLimit); };
@@ -142,7 +143,7 @@ async function onRequest(req, res) {
       }
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { error: 'method_not_allowed' });
-    if (pathname.startsWith('/media/')) return serveMedia(req, res, pathname.slice(7));
+    if (pathname.startsWith('/media/')) return await serveMedia(req, res, pathname.slice(7));
     if (pathname.startsWith('/app/')) { const ar = /^\s*ar\b/i.test(String(req.headers['accept-language'] || '')); return send(res, 302, { Location: `/${ar ? 'ar' : 'en'}${pathname}${url.search}`, Vary: 'Accept-Language', 'Cache-Control': 'private, max-age=0' }); }
     return serveStatic(req, res, pathname);
   } catch (e) {
@@ -161,19 +162,25 @@ function createServer() {
 }
 
 /* housekeeping: expired sessions/tokens, old analytics rows (data minimisation) */
-function sweep() {
+async function sweep() {
   const t = now();
-  db.prepare('DELETE FROM sessions WHERE expires<?').run(t);
-  db.prepare('DELETE FROM tokens WHERE expires<?').run(t);
-  db.prepare('DELETE FROM events WHERE day<?').run(new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10));
+  await db.prepare('DELETE FROM sessions WHERE expires<?').run(t);
+  await db.prepare('DELETE FROM tokens WHERE expires<?').run(t);
+  await db.prepare('DELETE FROM audit WHERE ts<?').run(t - 365 * 86400);      // the Privacy Policy promises these limits
+  await db.prepare('DELETE FROM leads WHERE created<?').run(t - 730 * 86400);
+  await db.prepare('DELETE FROM events WHERE day<?').run(new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10));
 }
-sweep();
-setInterval(sweep, 24 * 3600e3).unref();
 
-if (require.main === module) {
+async function start() {
+  await ready;
+  await require('./services').loadRates();
+  await sweep();
+  setInterval(() => sweep().catch((e) => console.error(JSON.stringify({ level: 'error', msg: 'cleanup failed', detail: e.message }))), 24 * 3600e3).unref();
+  if (cfg.prod && kind === 'sqlite') console.warn(JSON.stringify({ level: 'warn', msg: 'DATABASE_URL is not set: accounts and orders are lost when this server restarts' }));
   const server = createServer();
-  server.listen(cfg.port, cfg.host, () => console.log(JSON.stringify({ level: 'info', msg: 'listening', port: cfg.port })));
-  const stop = () => { server.close(() => { try { db.close(); } catch { /* closed */ } process.exit(0); }); setTimeout(() => process.exit(1), 8000).unref(); };
+  server.listen(cfg.port, cfg.host, () => console.log(JSON.stringify({ level: 'info', msg: 'listening', port: cfg.port, database: kind })));
+  const stop = () => { server.close(async () => { try { await close(); } catch { /* closed */ } process.exit(0); }); setTimeout(() => process.exit(1), 8000).unref(); };
   process.on('SIGTERM', stop); process.on('SIGINT', stop);
 }
+if (require.main === module) start().catch((e) => { console.error(JSON.stringify({ level: 'fatal', msg: 'could not start', detail: e.message })); process.exit(1); });
 module.exports = { createServer };

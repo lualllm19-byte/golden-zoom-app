@@ -1,19 +1,25 @@
-# Single-server setup: app + automatic HTTPS (Caddy). Put your CDN (e.g. Cloudflare) in front of it.
+# One server: the app, PostgreSQL and automatic HTTPS (Caddy).
 services:
   app:
     build: .
     restart: unless-stopped
     env_file: .env
-    volumes: ["gzdata:/data"]
+    environment: { DATABASE_URL: "postgres://goldenzoom:${DB_PASSWORD}@db:5432/goldenzoom" }
     read_only: true
     tmpfs: ["/tmp"]
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     expose: ["8080"]
+    depends_on: [db]
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment: { POSTGRES_USER: goldenzoom, POSTGRES_DB: goldenzoom, POSTGRES_PASSWORD: "${DB_PASSWORD}" }
+    volumes: ["pgdata:/var/lib/postgresql/data"]
   caddy:
     image: caddy:2
     restart: unless-stopped
     ports: ["80:80", "443:443"]
     volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddydata:/data"]
     depends_on: [app]
-volumes: { gzdata: {}, caddydata: {} }
+volumes: { pgdata: {}, caddydata: {} }

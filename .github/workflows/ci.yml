@@ -1,11 +1,30 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_PASSWORD: test }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: npm test
-      - run: BASE_URL=https://www.example.com node site/build.js
+      - run: npm install --no-audit --no-fund
+      - name: Tests on SQLite
+        run: npm test
+      - name: Tests on PostgreSQL
+        run: npm test
+        env: { DATABASE_URL: 'postgres://postgres:test@localhost:5432/postgres' }
+      - name: Build the pages
+        run: npm run build
+        env: { BASE_URL: 'https://www.example.com' }
+      - name: Build the container
+        run: docker build --build-arg BASE_URL=https://www.example.com -t golden-zoom .

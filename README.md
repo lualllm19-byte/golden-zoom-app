@@ -1,43 +1,58 @@
 # Golden Zoom
 
-Website and platform for Golden Zoom: pre-built English and Arabic pages, a secure API, accounts and roles,
-orders, Explore, reviews, analytics, an admin console, prices in the visitor's local currency, and a chatbot.
+Website and work platform for Golden Zoom, a design, web and photography studio. English and Arabic.
 
-It has **no runtime dependencies**: only Node.js (22.5 or newer). No packages to install, so nothing to hijack.
+![Home page](docs/screens/home.jpg)
 
-## Run it locally
+Live site: https://golden-zoom-app.onrender.com
+
+## What it does
+
+* **Public site:** services, packages with prices in the visitor's currency, project request form, community projects.
+* **One sign-in, five roles.** Everyone signs in on the same page. The server decides what opens.
+
+| Role | Can do |
+|---|---|
+| Admin | Everything: people and roles, prices, revenue, activity log, deleting |
+| Sub-admin | Orders, requests, clients, staff and content. No prices, revenue, log or deleting |
+| Employee | Only the orders assigned to them |
+| Developer | Own posts in Explore, own orders |
+| Client | Own orders and messages |
+
+* **Orders:** assign to staff, change status, message the client, keep team-only notes.
+* **Security:** two-step sign-in required for admins, hashed passwords, lockout, audit log, strict content security policy. See `docs/SECURITY.md`.
+
+![Dashboard](docs/screens/dashboard.jpg)
+
+## Built with
+
+Node.js (its own HTTP server, no framework), PostgreSQL, plain JavaScript and CSS. One dependency: `pg`.
+Pages are rendered at build time, so visitors get finished HTML.
+
+## Run it on your computer
 
 ```bash
-npm run build                      # pre-render the pages into dist/
-NODE_ENV=development npm run dev   # http://localhost:8080
-npm run seed-demo                  # optional: demo accounts and data (development only)
-npm test                           # 28 automated security and behaviour tests
+npm install
+npm run build
+npm run dev          # http://localhost:8080, data in a local file
+npm run seed-demo    # optional: sample accounts for every role (prints how to sign in)
+npm test
 ```
 
-First real account (Master Admin):
+Set `DATABASE_URL` to run against PostgreSQL. The same tests run on both.
 
-```bash
-npm run create-master -- owner@your-domain.example "Your Name"
-```
-It prints a random password once. Sign in at `/en/app/login/`; two-factor setup is required before any admin screen opens.
+## Put it online
 
-## What is where
+See `docs/DEPLOY.md`.
+
+## Where things are
 
 | Path | Purpose |
 |---|---|
-| `site/pages/*.html` | Page content (English). Arabic comes from `site/i18n/ar.json` at build time |
-| `site/pages/meta.json` | Titles and descriptions for search engines, both languages |
-| `site/config.json` | Company name, address, emails, social links. **Fill in before launch** |
-| `site/assets/` | CSS, JavaScript, images. Fingerprinted and pre-compressed by the build |
-| `server/` | The server: API, security, database, static file serving |
+| `server/api.js` | Every API route and the access rules |
+| `server/db.js` | Database access and schema migrations |
+| `server/security.js` | Passwords, tokens, two-step codes, rate limits, validation |
+| `site/pages/` | Page text in English; Arabic is in `site/i18n/ar.json` |
+| `site/assets/dash.js` | The dashboard for all roles |
+| `site/config.json` | Company name, contact email, social links |
 | `test/` | Automated tests |
-| `docs/` | Architecture, security, deployment, legal review, launch checklist |
-
-## Everyday tasks
-
-* **Change text or prices shown in pages:** edit `site/pages/*.html` or `ar.json`, then `npm run build`.
-* **Change prices live:** Admin Console > Services and pricing (Master Admin). No rebuild needed.
-* **Turn effects or the chatbot off for everyone:** Admin Console > Site features.
-* **Add a language:** copy `ar.json`, add it to `LANGS` in `site/build.js`.
-
-Read `docs/LAUNCH-CHECKLIST.md` before going live.

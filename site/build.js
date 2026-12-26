@@ -9,7 +9,7 @@ const zlib = require('node:zlib');
 const here = __dirname;
 const out = path.join(here, '..', 'dist');
 const rd = (p) => fs.readFileSync(path.join(here, p), 'utf8');
-const BASE = (process.env.BASE_URL || 'http://localhost:8080').replace(/\/+$/, '');
+const BASE = (process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL || 'http://localhost:8080').replace(/\/+$/, '');
 const conf = JSON.parse(rd('config.json'));
 const meta = JSON.parse(rd('pages/meta.json'));
 const AR = JSON.parse(rd('i18n/ar.json'));
@@ -35,17 +35,28 @@ const emit = (file, data) => {
     fs.writeFileSync(`${file}.gz`, zlib.gzipSync(data, { level: 9 }));
   }
 };
+const add = (r, data) => {
+  const ext = path.extname(r), name = `${r.slice(0, -ext.length)}.${crypto.createHash('sha256').update(data).digest('hex').slice(0, 10)}${ext}`;
+  assetMap[r] = name;
+  emit(path.join(out, 'assets', name), data);
+};
+const asset = (p) => { if (!assetMap[p]) throw new Error(`missing asset ${p}`); return `/assets/${assetMap[p]}`; };
+const styles = [];
 (function walk(dir, rel = '') {
   for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, f.name), r = rel ? `${rel}/${f.name}` : f.name;
-    if (f.isDirectory()) { walk(p, r); continue; }
-    const data = fs.readFileSync(p), ext = path.extname(f.name);
-    const name = `${r.slice(0, -ext.length)}.${crypto.createHash('sha256').update(data).digest('hex').slice(0, 10)}${ext}`;
-    assetMap[r] = name;
-    emit(path.join(out, 'assets', name), data);
+    if (f.isDirectory()) walk(p, r);
+    else if (f.name.endsWith('.css')) styles.push([r, p]); // last, because styles point at fingerprinted fonts
+    else if (!f.name.startsWith('.')) add(r, fs.readFileSync(p));
   }
 })(path.join(here, 'assets'));
-const asset = (p) => { if (!assetMap[p]) throw new Error(`missing asset ${p}`); return `/assets/${assetMap[p]}`; };
+for (const [r, p] of styles) add(r, Buffer.from(fs.readFileSync(p, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\{\{asset:([^}]+)\}\}/g, (_, a) => asset(a)).replace(/\n+/g, '')));
+// {{pic:name|sizes|alt|first}} -> responsive picture from the real project photos
+function picture(spec) {
+  const [name, sizes, alt, first] = spec.split('|');
+  const set = Object.keys(assetMap).map((k) => new RegExp(`^img/${name}-(\\d+)\\.webp$`).exec(k)).filter(Boolean).map((m) => Number(m[1])).sort((a, b) => a - b).map((n) => `${asset(`img/${name}-${n}.webp`)} ${n}w`).join(', ');
+  return `<picture><source type="image/webp" srcset="${set}" sizes="${sizes}"><img src="${asset(`img/${name}.jpg`)}" alt="${alt}" ${first ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async"></picture>`;
+}
 
 /* ---------- i18n: translate text nodes and attributes with the dictionary ---------- */
 const dec = (s) => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
@@ -64,44 +75,35 @@ function translate(html, page) {
 }
 
 /* ---------- layout pieces ---------- */
-const NAV = [['home', '', 'Home'], ['services', 'services/', 'Services'], ['apply', 'apply/', 'Apply'], ['packages', 'packages/', 'Packages'], ['explore', 'explore/', 'Explore'], ['team', 'team/', 'Team']];
-const STAFF_NAV = [['account', 'app/account/', 'My account', 'ue'], ['analytics', 'app/analytics/', 'Analytics', 'ma'], ['console', 'app/console/', 'Console', 'ma']];
-const SOCIAL = {
-  tiktok: ['TikTok', 'M16.6 2h-3.2v13.3a2.9 2.9 0 1 1-2-2.8V9.2a6.1 6.1 0 1 0 5.2 6V8.6a7.3 7.3 0 0 0 4.2 1.3V6.7a4.2 4.2 0 0 1-4.2-4.7z'],
-  facebook: ['Facebook', 'M22 12a10 10 0 1 0-11.6 9.9v-7H7.9V12h2.5V9.8c0-2.5 1.5-3.9 3.8-3.9 1.1 0 2.2.2 2.2.2v2.5h-1.3c-1.2 0-1.6.8-1.6 1.6V12h2.8l-.4 2.9h-2.3v7A10 10 0 0 0 22 12z'],
-  instagram: ['Instagram', 'M12 2.2c3.2 0 3.6 0 4.8.1 3.3.1 4.8 1.7 4.9 4.9.1 1.3.1 1.6.1 4.8s0 3.6-.1 4.8c-.1 3.2-1.7 4.8-4.9 4.9-1.3.1-1.6.1-4.8.1s-3.6 0-4.8-.1c-3.3-.1-4.8-1.7-4.9-4.9C2.2 15.6 2.2 15.2 2.2 12s0-3.6.1-4.8C2.4 3.9 4 2.4 7.2 2.3 8.4 2.2 8.8 2.2 12 2.2zM12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0 8.2a3.2 3.2 0 1 1 0-6.4 3.2 3.2 0 0 1 0 6.4zm5.2-9.4a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4z'],
-  x: ['X', 'M18.2 2.5h3.3l-7.2 8.3 8.5 11.2h-6.7l-5.2-6.8-6 6.8H1.6l7.7-8.8L1.2 2.5H8l4.7 6.2 5.5-6.2zm-1.2 17.5h1.8L7 4.4H5.1L17 20z'],
-};
-const social = () => Object.entries(SOCIAL).map(([k, [label, d]]) => `<a href="${conf.social[k] || `https://${k === 'x' ? 'x.com' : `www.${k}.com`}`}" target="_blank" rel="noopener noreferrer me" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg></a>`).join('');
+const NAV = [['services', 'services/', 'Services'], ['packages', 'packages/', 'Packages'], ['apply', 'apply/', 'Application help'], ['explore', 'explore/', 'Explore'], ['team', 'team/', 'Work with us']];
+const SOCIAL = { tiktok: 'TikTok', facebook: 'Facebook', instagram: 'Instagram', x: 'X' }; // shown in the footer once the link is filled in site/config.json
 const URLS = (lang, p) => `/${lang}/${p}`;
 
 function header(lang, page) {
   const other = lang === 'en' ? 'ar' : 'en';
-  const items = NAV.map(([id, p, label]) => `<a href="${URLS(lang, p)}"${page.id === id ? ' class="on" aria-current="page"' : ''}>${label}</a>`).join('')
-    + STAFF_NAV.map(([id, p, label, need]) => `<a class="need" data-need="${need}" href="${URLS(lang, p)}"${page.id === id ? ' class="on"' : ''}>${label}</a>`).join('');
-  return `<header><div class="bar"><a class="brand" href="${URLS(lang, '')}" aria-label="Golden Zoom"><span class="lgw"><picture><source srcset="${asset('img/mark.webp')}" type="image/webp"><img src="${asset('img/mark.png')}" alt="" width="42" height="47"></picture></span><span class="bt">Golden Zoom</span></a>`
-    + `<nav id="nav" aria-label="Main">${items}</nav><div class="hr"><div class="lang"><a class="${lang === 'en' ? 'on' : ''}" href="/en/${page.path}" hreflang="en" lang="en">English</a><a class="${lang === 'ar' ? 'on' : ''}" href="/ar/${page.path}" hreflang="ar" lang="ar">العربية</a></div>`
-    + `<a class="btn sin" id="sin" href="${URLS(lang, 'app/login/')}">Sign in</a><button class="btn o sout" id="sout" type="button" hidden><span id="who"></span><span class="sep">·</span><span>Sign out</span></button></div></div></header>`;
+  return `<header class="top"><div class="bar"><a class="brand" href="${URLS(lang, '')}"><img src="${asset('img/mark.svg')}" alt="" width="42" height="42"><span>Golden<i>Zoom</i></span></a><button class="menu" type="button" aria-expanded="false">Menu</button>`
+    + `<nav aria-label="Main">${NAV.map(([id, p, label]) => `<a href="${URLS(lang, p)}"${page.id === id ? ' class="on" aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`
+    + `<div class="side"><a href="/${other}/${page.path}" hreflang="${other}" lang="${other}">${other === 'ar' ? 'العربية' : 'English'}</a><a class="in" id="sin" href="${URLS(lang, 'app/login/')}">Sign in</a></div></div></header>`;
 }
-const footer = (lang) => `<footer><div class="soc">${social()}</div><div class="copy"><a href="${URLS(lang, 'services/')}">Services</a><a href="${URLS(lang, 'apply/')}">Apply</a><a href="${URLS(lang, 'packages/')}">Packages</a><a href="${URLS(lang, 'explore/')}">Explore</a><a href="${URLS(lang, 'team/')}">Team</a></div>`
-  + `<div class="copy"><a href="${URLS(lang, 'terms/')}">Terms</a><a href="${URLS(lang, 'privacy/')}">Privacy</a><a href="${URLS(lang, 'cookies/')}">Cookies</a><a href="${URLS(lang, 'disclaimer/')}">Disclaimer</a><a href="${URLS(lang, 'security/')}">Security</a><button class="lnk" id="cks" type="button">Cookie settings</button></div>`
-  + `<div>© 2026 Golden Zoom, South Sudan. All rights reserved.</div></footer>`;
+const footer = (lang) => `<footer class="foot"><div class="cols"><div><a class="brand" href="${URLS(lang, '')}"><img src="${asset('img/mark.svg')}" alt="" width="42" height="42"><span>Golden<i>Zoom</i></span></a></div><div>${NAV.map(([, p, label]) => `<a href="${URLS(lang, p)}">${label}</a>`).join('')}${Object.entries(SOCIAL).filter(([k]) => conf.social[k]).map(([k, label]) => `<a href="${conf.social[k]}" rel="noopener noreferrer me" target="_blank">${label}</a>`).join('')}</div>`
+  + `<div><a href="${URLS(lang, 'terms/')}">Terms</a><a href="${URLS(lang, 'privacy/')}">Privacy</a><a href="${URLS(lang, 'cookies/')}">Cookies</a><a href="${URLS(lang, 'disclaimer/')}">Disclaimer</a><a href="${URLS(lang, 'security/')}">Security</a><button class="link" id="cks" type="button">Cookie settings</button></div></div><p class="fine">© 2026 Golden Zoom, South Sudan. All rights reserved.</p></footer>`;
+const frame = (lang, page, body) => (page.bare ? body : `${header(lang, page)}<main id="main">${body}</main>${footer(lang)}`);
 
 function jsonld(lang, page) {
   if (page.id !== 'home') return '';
   const d = { '@context': 'https://schema.org', '@type': 'ProfessionalService', name: 'Golden Zoom', url: `${BASE}/${lang}/`, logo: `${BASE}${asset('img/icon-180.png')}`, image: `${BASE}${asset('img/og.jpg')}`,
-    description: meta.home[lang].d, areaServed: [{ '@type': 'Country', name: 'South Sudan' }, 'Worldwide'], address: { '@type': 'PostalAddress', addressCountry: 'SS' }, availableLanguage: ['English', 'Arabic'],
-    serviceType: ['Web development', 'Mobile app development', 'Brand design', 'Photography', 'University application assistance', 'IT consulting'], sameAs: Object.values(conf.social).filter(Boolean) };
+    description: meta.home[lang].d, areaServed: { '@type': 'Country', name: 'South Sudan' }, address: { '@type': 'PostalAddress', addressCountry: 'SS' }, availableLanguage: ['English', 'Arabic'],
+    serviceType: ['Web development', 'Mobile app development', 'Brand design', 'Photography', 'University application assistance', 'IT support'], sameAs: Object.values(conf.social).filter(Boolean) };
   return `<script type="application/ld+json">${JSON.stringify(d).replace(/</g, '\\u003c')}</script>`;
 }
 
 /* ---------- render pages ---------- */
 const layout = rd('templates/layout.html');
-const fill = (s, vars) => s.replace(/\{\{asset:([^}]+)\}\}/g, (_, p) => asset(p)).replace(/\{\{(\w+)\}\}/g, (m, k) => (k in vars ? vars[k] : m));
+const fill = (s, vars) => s.replace(/\{\{pic:([^}]+)\}\}/g, (_, p) => picture(p)).replace(/\{\{asset:([^}]+)\}\}/g, (_, p) => asset(p)).replace(/\{\{(\w+)\}\}/g, (m, k) => (k in vars ? vars[k] : m));
 const common = { base: BASE, legalName: conf.legalName, contactEmail: conf.contactEmail, privacyEmail: conf.privacyEmail, securityEmail: conf.securityEmail, jurisdiction: conf.jurisdiction, address: conf.address };
 const sitemap = [];
 for (const [id, m] of Object.entries(meta)) {
-  const page = { id, path: m.path, legal: !!m.legal, app: !!m.app };
+  const page = { id, path: m.path, legal: !!m.legal, app: !!m.app, bare: !!m.bare };
   const body = rd(`pages/${id}.html`);
   for (const lang of Object.keys(LANGS)) {
     const t = m[lang] || m.en;
@@ -109,8 +111,8 @@ for (const [id, m] of Object.entries(meta)) {
     const alternates = m.app ? '' : [...Object.keys(LANGS).map((l) => `<link rel="alternate" hreflang="${l}" href="${BASE}/${l}/${m.path}">`), `<link rel="alternate" hreflang="x-default" href="${BASE}/en/${m.path}">`].join('');
     let html = fill(layout, {
       ...common, lang, dir: LANGS[lang].dir, locale: LANGS[lang].locale, title: t.t, desc: t.d, canonical, alternates, page: id, jsonld: jsonld(lang, page),
-      robots: m.app ? 'noindex,nofollow' : 'index,follow,max-image-preview:large', fx: asset('fx.js'),
-      header: header(lang, page), footer: footer(lang), body: fill(body, { ...common, lang }),
+      robots: m.app ? 'noindex,nofollow' : 'index,follow,max-image-preview:large',
+      frame: frame(lang, page, fill(body, { ...common, lang })), extra: page.bare ? `<script src="${asset('dash.js')}" defer></script>` : '',
     });
     html = html.replace(/\{\{lang\}\}/g, lang);
     if (lang === 'ar') html = translate(html, page);
@@ -126,7 +128,7 @@ emit(path.join(out, 'sitemap.xml'), Buffer.from(`<?xml version="1.0" encoding="U
 emit(path.join(out, 'robots.txt'), Buffer.from(`User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /en/app/\nDisallow: /ar/app/\n\nSitemap: ${BASE}/sitemap.xml\n`));
 const exp = new Date(Date.now() + 365 * 864e5).toISOString();
 emit(path.join(out, '.well-known', 'security.txt'), Buffer.from(`Contact: mailto:${conf.securityEmail}\nExpires: ${exp}\nPreferred-Languages: en, ar\nCanonical: ${BASE}/.well-known/security.txt\nPolicy: ${BASE}/en/security/\n`));
-emit(path.join(out, '404.html'), Buffer.from(fill(layout, { ...common, lang: 'en', dir: 'ltr', locale: 'en_US', title: 'Page not found | Golden Zoom', desc: 'This page does not exist.', canonical: `${BASE}/en/`, alternates: '', page: 'notfound', jsonld: '', robots: 'noindex', fx: asset('fx.js'), header: header('en', { id: '', path: '' }), footer: footer('en'), body: '<section class="ctr"><h1 class="h3s">404</h1><p class="lead">This page could not be found.</p><a class="btn" href="/en/">Home</a></section>' }).replace(/>\s+</g, '><')));
+emit(path.join(out, '404.html'), Buffer.from(fill(layout, { ...common, lang: 'en', dir: 'ltr', locale: 'en_US', title: 'Page not found | Golden Zoom', desc: 'This page does not exist.', canonical: `${BASE}/en/`, alternates: '', page: 'notfound', jsonld: '', robots: 'noindex', extra: '', frame: frame('en', { id: '', path: '' }, '<section class="sec"><h1>Page not found</h1><p class="lead">The address may be wrong, or the page was moved.</p><p><a class="btn" href="/en/">Go to the home page</a></p></section>') }).replace(/>\s+</g, '><')));
 
 const total = Object.keys(assetMap).length;
 console.log(`built ${Object.keys(meta).length * 2} pages, ${total} assets -> ${out}`);

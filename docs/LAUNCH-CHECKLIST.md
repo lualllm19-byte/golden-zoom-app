@@ -3,13 +3,13 @@
 **Content and legal**
 - [ ] `site/config.json` completed; legal pages reviewed by a lawyer; Arabic wording checked by a native speaker
 - [ ] Real social links added; real contact details on the Start page and in the footer
-- [ ] Prices confirmed in Console; package contents on the Packages page match what you actually deliver
+- [ ] Prices confirmed in Settings; package contents on the Packages page match what you actually deliver
 - [ ] Diversity Visa fee and rules re-checked against the official government source
 
 **Security**
 - [ ] `APP_SECRET`, email key stored in a secret manager; `.env` not in git
-- [ ] Master Admin created, two-factor on, recovery codes stored offline; at most 2-3 Admin accounts
-- [ ] Server firewalled to the CDN only; OS updates automatic; Node updated
+- [ ] Admin created, two-factor on, recovery codes stored offline; at most 2-3 Sub-admins
+- [ ] `/healthz` says `"database":"postgres"`
 - [ ] CDN WAF, bot protection and rate-limit rules on
 - [ ] Independent penetration test done and findings fixed
 - [ ] Backups running and a restore tested

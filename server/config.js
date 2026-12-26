@@ -3,6 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const e = process.env;
 const prod = e.NODE_ENV === 'production';
+const onRender = Boolean(e.RENDER); // set by Render on every service
 const root = path.resolve(__dirname, '..');
 const list = (s, d) => new Set((s || d).split(',').map((x) => x.trim().toUpperCase()).filter(Boolean));
 
@@ -13,10 +14,13 @@ const cfg = Object.freeze({
   host: e.HOST || '0.0.0.0',
   dataDir: path.resolve(e.DATA_DIR || path.join(root, 'data')),
   distDir: path.resolve(e.DIST_DIR || path.join(root, 'dist')),
-  baseUrl: (e.BASE_URL || 'http://localhost:8080').replace(/\/+$/, ''),
+  databaseUrl: e.DATABASE_URL || '',
+  dbPool: Number(e.DB_POOL) || 5,
+  setupCode: e.ADMIN_SETUP_CODE || '', // one-time code to create the first Admin or recover it (see docs/DEPLOY.md)
+  baseUrl: (e.BASE_URL || e.RENDER_EXTERNAL_URL || 'http://localhost:8080').replace(/\/+$/, ''),
   secret: e.APP_SECRET || (prod ? '' : crypto.randomBytes(32).toString('hex')),
-  trustProxy: e.TRUST_PROXY === '1',
-  ipHeader: (e.IP_HEADER || 'x-forwarded-for').toLowerCase(),
+  trustProxy: e.TRUST_PROXY ? e.TRUST_PROXY === '1' : onRender,
+  ipHeader: (e.IP_HEADER || (onRender ? 'cf-connecting-ip' : 'x-forwarded-for')).toLowerCase(),
   countryHeader: (e.COUNTRY_HEADER || 'cf-ipcountry').toLowerCase(),
   cookieSecure: prod || e.COOKIE_SECURE === '1',
   ratesUrl: e.RATES_URL || 'https://open.er-api.com/v6/latest/USD',

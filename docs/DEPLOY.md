@@ -1,47 +1,44 @@
-# Deploying
+# Putting Golden Zoom online (Render + a PostgreSQL database)
 
-## 1. Prepare
+## 1. Create the database
 
-1. Buy the domain and put DNS on a CDN (Cloudflare's free plan is enough to start).
-2. Fill `site/config.json` (company legal name, address, emails, social links) and finish the legal review (`LEGAL-REVIEW.md`).
-3. Create an email sending account (any provider with a JSON HTTP API). Add SPF, DKIM and DMARC records for your domain.
-4. Copy `.env.example` to `.env` and fill it in. Generate `APP_SECRET` with the command shown there.
+Use any PostgreSQL host. Free plans that keep data (check their current limits): Neon, Supabase.
+Do not use Render's free database for real clients: Render deletes free databases after a limited time.
 
-## 2. Build and run (one server)
+Copy the connection address. It starts with `postgres://` or `postgresql://` and contains a password, so never put it in the code or send it to anyone.
 
-```bash
-BASE_URL=https://www.your-domain.example NODE_ENV=production npm run build   # fails if company details are still placeholders
-docker compose up -d --build                                                  # app + automatic HTTPS
-docker compose exec app node server/cli.js create-master owner@your-domain.example "Your Name"
-```
-Any host that runs Docker works (a small VPS is enough to launch). Without Docker: `NODE_ENV=production npm start` behind a TLS-terminating proxy.
+## 2. Settings in Render (service > Environment)
 
-## 3. CDN settings (this is what handles traffic spikes and speed worldwide)
+| Name | Value |
+|---|---|
+| `DATABASE_URL` | the address from step 1 |
+| `ADMIN_SETUP_CODE` | 16 or more random characters you make up |
+| `APP_SECRET` | 32 or more random characters (keep it if it is already set) |
+| `BASE_URL` | `https://golden-zoom-app.onrender.com`, or your own domain |
 
-* SSL mode **Full (strict)**, Always Use HTTPS, minimum TLS 1.2, Brotli on.
-* **Cache rules:** cache `/assets/*` for one year (edge and browser); cache `/en/*` and `/ar/*` HTML but **bypass** `/api/*` and `/*/app/*`; keep "respect origin cache headers" on.
-* **Security:** turn on managed WAF rules and Bot Fight Mode. Add a rate-limit rule: `/api/auth/*` max 20 requests per minute per IP.
-* Firewall the server so it only accepts traffic from the CDN's IP ranges, then keep `TRUST_PROXY=1`, `IP_HEADER=cf-connecting-ip`, `COUNTRY_HEADER=cf-ipcountry`. (Never set `TRUST_PROXY=1` if the server is reachable directly: visitors could fake their IP.)
-* The CDN's country header powers local-currency pricing and the country analytics.
+Save. Render restarts the site and the app creates its tables by itself.
+Open `/healthz`: it must say `"database":"postgres"`.
 
-## 4. Auto-scaling
+## 3. Create the Admin
 
-Stage 1 (launch): one instance. The CDN serves almost every page view, so traffic spikes do not reach the server.
-Stage 2 (growth): see `ARCHITECTURE.md`. Move to managed PostgreSQL and object storage, then run 2+ instances on a platform with auto-scaling (Cloud Run, Fly.io, AWS ECS/Fargate, Kubernetes): scale on CPU or concurrent requests, minimum 2 instances, health check `/healthz`.
+1. Open `/en/app/setup/`.
+2. Type the setup code, your name, your email and a password you choose.
+3. Scan the QR code with an authenticator app and save the recovery codes.
+4. Delete `ADMIN_SETUP_CODE` in Render. The code also stops working by itself after one use.
 
-## 5. Backups and monitoring
+**Forgot the Admin password or lost the phone?** Put a new `ADMIN_SETUP_CODE` in Render and repeat these steps with the same email.
 
-* Nightly: `sqlite3 /data/app.db ".backup /backup/app-$(date +%F).db"` (or continuous replication with Litestream) plus copy of `/data/uploads`, stored off the server. Test restores.
-* Uptime monitor on `https://www.your-domain.example/healthz` with alerts to your phone.
-* Logs are JSON lines on stdout (no IPs, no query strings): ship them to your host's log service.
+## 4. Email (optional)
 
-## 6. Get found (marketing and analytics)
+Without email, new accounts work without confirmation and the Admin copies password links from People.
+To send them automatically, create an account with an email provider that has a JSON API and set `MAIL_API_URL`, `MAIL_API_KEY` and `MAIL_FROM`.
 
-* Submit `https://www.your-domain.example/sitemap.xml` to **Google Search Console** and **Bing Webmaster Tools**. Each page already has titles, descriptions, canonical links, English/Arabic `hreflang`, social-share image and structured data naming South Sudan as the area served.
-* Create a **Google Business Profile** (Juba or your city), and consistent profiles on Facebook, Instagram, TikTok and X. Put their links in `site/config.json` and rebuild.
-* Use campaign links such as `?utm_source=facebook&utm_medium=post&utm_campaign=launch`. The source is saved with every request form and order, so the **Analytics** screen and the Requests table show which campaign brought paying clients.
-* Built-in analytics shows visits, countries, languages, top pages and referrers, without cookies or raw IP, only after a visitor consents. If you also want Google Analytics or Plausible, load it only after consent and add its domain to the CSP in `server/index.js`.
+## 5. Look after it
 
-## 7. Updating
+* Turn on backups at the database host, and test restoring one.
+* Watch `/healthz` with an uptime monitor.
+* Free servers sleep when nobody visits, so the first visit is slow. A paid plan removes that.
 
-Edit, `npm test`, `npm run build`, redeploy. Static pages and fingerprinted assets mean visitors get the new version immediately and old files stay cached safely.
+## Your own server instead
+
+Fill in `.env` (see `.env.example`), then `docker compose up -d --build`.

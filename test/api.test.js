@@ -8,7 +8,7 @@ const zlib = require('node:zlib');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gz-'));
 Object.assign(process.env, {
   NODE_ENV: 'test', DATA_DIR: tmp, DB_FILE: path.join(tmp, 't.db'), DIST_DIR: path.join(tmp, 'dist'),
-  SCRYPT_N: '1024', DISABLE_RATES_FETCH: '1', TRUST_PROXY: '1', BASE_URL: 'http://localhost:8080',
+  SCRYPT_N: '1024', ADMIN_SETUP_CODE: 'test-setup-code-0123456789', DISABLE_RATES_FETCH: '1', TRUST_PROXY: '1', BASE_URL: 'http://localhost:8080',
 });
 fs.mkdirSync(path.join(tmp, 'dist/en'), { recursive: true });
 fs.mkdirSync(path.join(tmp, 'dist/assets'), { recursive: true });
@@ -22,13 +22,13 @@ const { test, describe, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { createServer } = require('../server/index');
 const S = require('../server/security');
-const { db } = require('../server/db');
+const { db, ready, close, kind } = require('../server/db');
 const svc = require('../server/services');
 
 let server, base, n = 0;
 const ip = () => `10.1.${(n >> 8) & 255}.${n++ & 255}`;
-before(async () => { server = createServer(); await new Promise((r) => server.listen(0, '127.0.0.1', r)); base = `http://127.0.0.1:${server.address().port}`; });
-after(() => new Promise((r) => server.close(r)));
+before(async () => { await ready; server = createServer(); await new Promise((r) => server.listen(0, '127.0.0.1', r)); base = `http://127.0.0.1:${server.address().port}`; });
+after(async () => { await new Promise((r) => server.close(r)); await close(); });
 
 function client(addr = ip()) {
   let cookie = '', csrf = '';
@@ -62,7 +62,7 @@ async function signup(kind = 'client', extra = {}) {
 }
 async function mkStaff(role, withTotp = true) {
   const email = `${role}${++uid}@example.com`, password = 'Staff-Pass-Phrase-77';
-  const id = Number(db.prepare("INSERT INTO users(email,name,pw,role,status,email_ok,created) VALUES(?,?,?,?, 'active',1,?)").run(email, `${role} person`, await S.hashPassword(password), role, 1).lastInsertRowid);
+  const { id } = await db.prepare("INSERT INTO users(email,name,pw,role,status,email_ok,created) VALUES(?,?,?,?, 'active',1,?) RETURNING id").get(email, `${role} person`, await S.hashPassword(password), role, 1);
   const c = client();
   let l = await c.req('POST', '/api/auth/login', { email, password });
   assert.equal(l.s, 200);
@@ -122,15 +122,15 @@ describe('accounts and sessions', () => {
   });
   test('passwords are stored as salted scrypt hashes, never plaintext', async () => {
     const { email, password } = await signup();
-    const row = db.prepare('SELECT pw FROM users WHERE email=?').get(email);
+    const row = await db.prepare('SELECT pw FROM users WHERE email=?').get(email);
     assert.match(row.pw, /^s1\$\d+\$/); assert.ok(!row.pw.includes(password));
   });
   test('cookie is HttpOnly + SameSite; session token is stored only as a hash', async () => {
     const { login } = await signup(); const sc = login.setCookie[0];
     assert.match(sc, /HttpOnly/); assert.match(sc, /SameSite=Lax/);
     const tok = sc.split(';')[0].split('=')[1];
-    assert.equal(db.prepare('SELECT COUNT(*) c FROM sessions WHERE id=?').get(tok).c, 0);
-    assert.equal(db.prepare('SELECT COUNT(*) c FROM sessions WHERE id=?').get(S.sha256(tok)).c, 1);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS c FROM sessions WHERE id=?').get(tok)).c, 0);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS c FROM sessions WHERE id=?').get(S.sha256(tok))).c, 1);
   });
   test('wrong password and unknown email give the same answer; lockout after repeated failures', async () => {
     const { email } = await signup(); const c = client();
@@ -169,16 +169,16 @@ describe('request hardening', () => {
   });
   test('SQL injection strings are treated as plain data', async () => {
     const c = client(); const evil = "x'); DROP TABLE users;--";
-    const before = db.prepare('SELECT COUNT(*) c FROM users').get().c;
+    const before = (await db.prepare('SELECT COUNT(*) AS c FROM users').get()).c;
     await c.req('POST', '/api/auth/login', { email: "a@b.co' OR '1'='1", password: evil });
     const l = await c.req('POST', '/api/leads', { type: 'contact', name: evil, email: 'ok@example.com', msg: evil });
-    assert.equal(l.s, 201); assert.equal(db.prepare('SELECT msg FROM leads ORDER BY id DESC LIMIT 1').get().msg, evil);
-    assert.equal(db.prepare('SELECT COUNT(*) c FROM users').get().c, before);
+    assert.equal(l.s, 201); assert.equal((await db.prepare('SELECT msg FROM leads ORDER BY id DESC LIMIT 1').get()).msg, evil);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS c FROM users').get()).c, before);
   });
   test('lead form: honeypot is dropped silently, rate limit applies', async () => {
-    const c = client(); const cnt = () => db.prepare('SELECT COUNT(*) c FROM leads').get().c, b0 = cnt();
+    const c = client(); const cnt = async () => (await db.prepare('SELECT COUNT(*) AS c FROM leads').get()).c, b0 = await cnt();
     assert.equal((await c.req('POST', '/api/leads', { type: 'contact', name: 'Bot', email: 'b@example.com', website: 'http://spam' })).s, 200);
-    assert.equal(cnt(), b0);
+    assert.equal(await cnt(), b0);
     let last; for (let i = 0; i < 7; i++) last = await c.req('POST', '/api/leads', { type: 'contact', name: 'Person', email: 'p@example.com' });
     assert.equal(last.s, 429);
   });
@@ -190,7 +190,8 @@ describe('authorisation', () => {
     const o = (await a.c.req('POST', '/api/orders', { service: 'logo_start', brief: 'mine' })).j;
     assert.equal((await b.c.req('GET', '/api/orders')).j.orders.length, 0);
     assert.equal((await a.c.req('GET', '/api/orders')).j.orders.length, 1);
-    assert.equal((await b.c.req('PATCH', `/api/orders/${o.id}`, { status: 'delivered' })).s, 403);
+    assert.equal((await b.c.req('PATCH', `/api/orders/${o.id}`, { status: 'delivered' })).s, 404); assert.equal((await b.c.req('GET', `/api/orders/${o.id}`)).s, 404);
+    assert.equal((await a.c.req('PATCH', `/api/orders/${o.id}`, { status: 'delivered' })).s, 403, 'clients do not change the status');
     assert.equal((await b.c.req('DELETE', `/api/orders/${o.id}`)).s, 403);
     for (const p of ['/api/admin/users', '/api/admin/stats', '/api/admin/audit', '/api/admin/leads']) assert.equal((await b.c.req('GET', p)).s, 403);
     assert.equal((await client().req('GET', '/api/orders')).s, 401);
@@ -211,7 +212,7 @@ describe('authorisation', () => {
   });
   test('recovery codes are single-use', async () => {
     const email = `rec${++uid}@example.com`, password = 'Staff-Pass-Phrase-77';
-    db.prepare("INSERT INTO users(email,name,pw,role,status,email_ok,created) VALUES(?,?,?,'admin','active',1,1)").run(email, 'Rec', await S.hashPassword(password));
+    await db.prepare("INSERT INTO users(email,name,pw,role,status,email_ok,created) VALUES(?,?,?,'admin','active',1,1)").run(email, 'Rec', await S.hashPassword(password));
     const c = client(); await c.req('POST', '/api/auth/login', { email, password });
     const secret = (await c.req('POST', '/api/me/2fa/setup', {})).j.secret;
     const rec = (await c.req('POST', '/api/me/2fa/enable', { code: S.totpNow(secret) })).j.recovery;
@@ -219,43 +220,100 @@ describe('authorisation', () => {
     assert.equal((await client().req('POST', '/api/auth/login', { email, password, code: rec[0] })).s, 200);
     assert.equal((await client().req('POST', '/api/auth/login', { email, password, code: rec[0] })).s, 401);
   });
-  test('account approval chain: admin creates, only master approves, suspend kills sessions', async () => {
+  test('people: a Sub-admin adds staff, only the Admin approves them or gives roles, suspend ends sessions', async () => {
     const admin = await mkStaff('admin'), master = await mkStaff('master');
     const created = await admin.c.req('POST', '/api/admin/users', { name: 'New Hire', email: `hire${++uid}@example.com` });
     assert.equal(created.s, 201); assert.equal(created.j.user.status, 'pending');
-    const id = created.j.user.id;
-    assert.equal((await admin.c.req('PATCH', `/api/admin/users/${id}`, { action: 'approve' })).s, 403);
-    assert.equal((await master.c.req('PATCH', `/api/admin/users/${id}`, { action: 'approve' })).j.user.status, 'active');
-    const cl = await signup();
-    assert.equal((await admin.c.req('PATCH', `/api/admin/users/${cl.login.j.user.id}`, { action: 'upgrade' })).j.user.status, 'pending');
-    assert.equal((await admin.c.req('DELETE', `/api/admin/users/${id}`)).s, 403);
-    assert.equal((await admin.c.req('PATCH', `/api/admin/users/${master.id}`, { action: 'suspend' })).s, 403);
-    assert.equal((await master.c.req('PATCH', `/api/admin/users/${master.id}`, { action: 'suspend' })).s, 403);
-    await master.c.req('PATCH', `/api/admin/users/${cl.login.j.user.id}`, { action: 'suspend' });
-    assert.equal((await cl.c.req('GET', '/api/me')).j.user, null);
-    assert.equal((await master.c.req('DELETE', `/api/admin/users/${id}`)).s, 200);
+    const id = created.j.user.id, url = `/api/admin/users/${id}`;
+    assert.equal((await admin.c.req('POST', '/api/admin/users', { name: 'Sneaky', email: `x${++uid}@example.com`, role: 'admin' })).s, 403);
+    assert.equal((await admin.c.req('POST', '/api/admin/users', { name: 'Sneaky', email: `x${++uid}@example.com`, role: 'master' })).s, 400);
+    for (const body of [{ action: 'approve' }, { action: 'activate' }, { action: 'role', role: 'admin' }, { action: 'reset' }]) assert.equal((await admin.c.req('PATCH', url, body)).s, 403, body.action);
+    assert.equal((await master.c.req('PATCH', url, { action: 'approve' })).j.user.status, 'active');
+    const cl = await signup(), clUrl = `/api/admin/users/${cl.login.j.user.id}`;
+    assert.equal((await master.c.req('PATCH', clUrl, { action: 'role', role: 'employee' })).j.user.role, 'employee');
+    assert.equal((await master.c.req('PATCH', clUrl, { action: 'role', role: 'master' })).s, 400, 'nobody is promoted to Admin from the screen');
+    assert.equal((await cl.c.req('GET', '/api/me')).j.user, null, 'a new role needs a new sign-in');
+    assert.equal((await admin.c.req('DELETE', url)).s, 403);
+    for (const who of [admin, master]) assert.equal((await who.c.req('PATCH', `/api/admin/users/${master.id}`, { action: 'suspend' })).s, 403);
+    const other = await signup();
+    await admin.c.req('PATCH', `/api/admin/users/${other.login.j.user.id}`, { action: 'suspend' });
+    assert.equal((await other.c.req('GET', '/api/me')).j.user, null);
+    assert.equal((await master.c.req('DELETE', url)).s, 200);
     assert.ok((await master.c.req('GET', '/api/admin/audit')).j.audit.some((a) => a.action === 'user_approve'));
   });
-  test('orders: staff update status, only master deletes, amounts need admin', async () => {
-    const emp = await mkStaff('employee', false), master = await mkStaff('master'), cl = await signup();
-    const o = (await cl.c.req('POST', '/api/orders', { service: 'full_site' })).j;
-    assert.equal((await emp.c.req('PATCH', `/api/orders/${o.id}`, { status: 'delayed' })).s, 200);
-    assert.equal((await emp.c.req('PATCH', `/api/orders/${o.id}`, { amount_usd: 1 })).s, 403);
-    assert.equal((await emp.c.req('PATCH', `/api/orders/${o.id}`, { status: 'hacked' })).s, 400);
-    assert.equal((await emp.c.req('DELETE', `/api/orders/${o.id}`)).s, 403);
-    const st = (await master.c.req('GET', '/api/admin/stats')).j;
-    assert.ok(st.delayed.some((d) => d.ref === o.ref)); assert.equal(typeof st.revenue30, 'number');
-    assert.equal((await master.c.req('DELETE', `/api/orders/${o.id}`)).s, 200);
+  test('nobody can register as staff', async () => {
+    for (const kind of ['employee', 'admin', 'master']) assert.equal((await client().req('POST', '/api/auth/register', { name: 'X Y', email: `k${++uid}@example.com`, password: 'Correct-Horse-Battery-9', kind })).s, 400);
   });
-  test('only the master sees revenue and can edit prices; admins can switch effects', async () => {
+  test('orders: an employee opens only assigned orders, amounts need an admin, only the Admin deletes', async () => {
+    const emp = await mkStaff('employee', false), other = await mkStaff('employee', false), sub = await mkStaff('admin'), master = await mkStaff('master'), cl = await signup();
+    const o = (await cl.c.req('POST', '/api/orders', { service: 'full_site', brief: 'Shop' })).j, url = `/api/orders/${o.id}`;
+    assert.match(o.ref, /^GZ-\d+$/);
+    assert.equal((await emp.c.req('GET', url)).s, 404); assert.equal((await emp.c.req('PATCH', url, { status: 'delayed' })).s, 404);
+    assert.equal((await sub.c.req('PATCH', url, { assigned_to: cl.login.j.user.id })).s, 400, 'clients cannot be given work');
+    assert.equal((await sub.c.req('PATCH', url, { assigned_to: emp.id })).s, 200);
+    assert.deepEqual((await emp.c.req('GET', '/api/orders')).j.orders.map((x) => x.id), [o.id]);
+    assert.equal((await other.c.req('GET', '/api/orders')).j.orders.length, 0);
+    assert.equal((await emp.c.req('PATCH', url, { status: 'delayed' })).s, 200);
+    assert.equal((await emp.c.req('PATCH', url, { amount_usd: 1 })).s, 403); assert.equal((await emp.c.req('PATCH', url, { assigned_to: other.id })).s, 403);
+    assert.equal((await emp.c.req('PATCH', url, { status: 'hacked' })).s, 400); assert.equal((await emp.c.req('DELETE', url)).s, 403); assert.equal((await sub.c.req('DELETE', url)).s, 403);
+    const seen = (await emp.c.req('GET', url)).j.order; assert.equal(seen.client_email, undefined); assert.equal(seen.amount_usd, undefined);
+    const st = (await master.c.req('GET', '/api/admin/stats')).j;
+    assert.ok(st.delayed.some((d) => d.ref === o.ref)); assert.equal(typeof st.revenue30, 'number'); assert.equal(typeof st.newClients, 'number');
+    assert.equal((await master.c.req('DELETE', url)).s, 200);
+  });
+  test('order messages: client and staff talk, internal notes never reach the client', async () => {
+    const sub = await mkStaff('admin'), cl = await signup(), stranger = await signup();
+    const o = (await cl.c.req('POST', '/api/orders', { service: 'logo_start' })).j, url = `/api/orders/${o.id}`;
+    assert.equal((await cl.c.req('POST', `${url}/notes`, { body: 'Hello', internal: true })).s, 201);
+    await sub.c.req('POST', `${url}/notes`, { body: 'Draft is ready' }); await sub.c.req('POST', `${url}/notes`, { body: 'Client is slow to pay', internal: true });
+    assert.deepEqual((await cl.c.req('GET', url)).j.notes.map((x) => x.body), ['Hello', 'Draft is ready']);
+    assert.equal((await sub.c.req('GET', url)).j.notes.length, 3);
+    assert.equal((await stranger.c.req('GET', url)).s, 404); assert.equal((await stranger.c.req('POST', `${url}/notes`, { body: 'x' })).s, 404);
+    assert.equal((await cl.c.req('POST', `${url}/notes`, { body: '' })).s, 400);
+  });
+  test('devices: list them and sign out the others', async () => {
+    const u = await signup(), second = client();
+    await second.req('POST', '/api/auth/login', { email: u.email, password: u.password }, { 'user-agent': 'Mozilla/5.0 (Linux; Android 14) Chrome/120 Safari/537' });
+    const list = (await u.c.req('GET', '/api/me/sessions')).j.sessions;
+    assert.equal(list.length, 2); assert.ok(list.some((x) => x.device === 'Chrome on Android')); assert.equal(list.filter((x) => x.current).length, 1);
+    assert.equal((await u.c.req('DELETE', '/api/me/sessions')).j.ended, 1);
+    assert.equal((await second.req('GET', '/api/me')).j.user, null); assert.ok((await u.c.req('GET', '/api/me')).j.user);
+  });
+  test('only the master sees revenue and can edit prices; admins can close sign-up', async () => {
     const admin = await mkStaff('admin'), master = await mkStaff('master');
     assert.equal((await admin.c.req('GET', '/api/admin/stats')).j.revenue30, undefined);
-    assert.equal((await admin.c.req('PATCH', '/api/admin/settings', { fx: false })).j.fx, false);
+    assert.equal((await admin.c.req('PATCH', '/api/admin/settings', { signup: false })).j.signup, false);
     assert.equal((await admin.c.req('PATCH', '/api/admin/settings', { prices: { logo: { amt: 1, cur: 'USD' } } })).s, 403);
     assert.equal((await master.c.req('PATCH', '/api/admin/settings', { prices: { logo: { amt: 400, cur: 'SAR' } } })).j.prices.logo.amt, 400);
     assert.equal((await master.c.req('PATCH', '/api/admin/settings', { prices: { logo: { amt: -5, cur: 'SAR' } } })).s, 400);
-    assert.equal((await client().req('GET', '/api/settings')).j.fx, false);
-    await master.c.req('PATCH', '/api/admin/settings', { fx: true });
+    assert.equal((await client().req('GET', '/api/settings')).j.signup, false);
+    assert.equal((await client().req('POST', '/api/auth/register', { name: 'X Y', email: 'late@example.com', password: 'Correct-Horse-Battery-9' })).j.error, 'signup_closed');
+    await master.c.req('PATCH', '/api/admin/settings', { signup: true });
+  });
+});
+
+describe('first Admin and recovery', () => {
+  test('the setup code works once, wrong codes fail, two-factor is then required', async () => {
+    const code = process.env.ADMIN_SETUP_CODE, email = `owner${++uid}@example.com`, body = { name: 'Owner', email, password: 'My-Own-Pass-Phrase-1' };
+    assert.equal((await client().req('GET', '/api/auth/setup')).j.open, true);
+    assert.equal((await client().req('POST', '/api/auth/setup', { ...body, code: 'wrong' })).j.error, 'invalid_setup_code');
+    assert.equal((await client().req('POST', '/api/auth/setup', { ...body, code, password: 'short' })).j.error, 'password_too_short');
+    assert.equal((await client().req('POST', '/api/auth/setup', { ...body, code })).s, 200);
+    assert.equal((await client().req('POST', '/api/auth/setup', { ...body, email: 'thief@example.com', code })).j.error, 'setup_closed');
+    assert.equal((await client().req('GET', '/api/auth/setup')).j.open, false);
+    const c = client(), l = await c.req('POST', '/api/auth/login', { email, password: body.password });
+    assert.equal(l.j.user.role, 'master'); assert.equal(l.j.user.needs2fa, true);
+    assert.equal((await c.req('GET', '/api/admin/users')).j.error, '2fa_required');
+  });
+});
+
+describe('database', () => {
+  test('a failed transaction leaves nothing behind, and parallel requests do not mix', async () => {
+    const { tx } = require('../server/db');
+    await assert.rejects(tx(async () => { await db.prepare("INSERT INTO settings(k,v) VALUES('t1','1')").run(); throw new Error('stop'); }), /stop/);
+    assert.equal(await db.prepare("SELECT v FROM settings WHERE k='t1'").get(), undefined);
+    const u = await signup(), all = await Promise.all(Array.from({ length: 12 }, () => u.c.req('POST', '/api/orders', { service: 'other' })));
+    assert.equal(new Set(all.map((r) => r.j.ref)).size, 12, `unique references on ${kind}`);
   });
 });
 
@@ -268,7 +326,7 @@ describe('content', () => {
     assert.equal((await bad('data:image/png;base64,' + Buffer.from('<script>alert(1)</script>'.repeat(10)).toString('base64'))).s, 400);
     assert.equal((await bad('data:image/png;base64,' + Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(1.6 * 1024 * 1024)]).toString('base64'))).s, 413);
     const ok = await bad(png); assert.equal(ok.s, 201); assert.equal(ok.j.status, 'pending');
-    const files = fs.readdirSync(path.join(tmp, 'uploads')); assert.ok(files.every((f) => /^[a-f0-9]{32}\.(png|jpg|webp)$/.test(f)));
+    const files = (await db.prepare('SELECT name FROM media').all()).map((r) => r.name); assert.ok(files.length && files.every((f) => /^[a-f0-9]{32}\.(png|jpg|webp)$/.test(f)));
     const master = await mkStaff('master');
     await master.c.req('PATCH', `/api/admin/posts/${ok.j.id}`, { action: 'approve' });
     const pub = (await client().req('GET', '/api/posts')).j.posts.find((p) => p.id === ok.j.id);
@@ -300,20 +358,19 @@ describe('content', () => {
 
 describe('privacy and analytics', () => {
   test('analytics stores no IP or cookie id, validates input', async () => {
-    const c = client(), cols = db.prepare('PRAGMA table_info(events)').all().map((x) => x.name);
-    assert.deepEqual(cols, ['id', 'day', 'path', 'ref', 'country', 'lang', 'vid']);
+    const c = client();
     assert.equal((await c.req('POST', '/api/e', { p: '/en/', r: 'https://www.google.com/search?q=x', l: 'en' }, { 'cf-ipcountry': 'SS' })).s, 204);
     assert.equal((await c.req('POST', '/api/e', { p: '../etc', l: 'en' })).s, 400);
-    const row = db.prepare('SELECT * FROM events ORDER BY id DESC LIMIT 1').get();
-    assert.equal(row.country, 'SS'); assert.equal(row.ref, 'www.google.com'); assert.equal(row.vid.length, 16); assert.ok(!JSON.stringify(row).includes(c.ip));
+    const row = await db.prepare('SELECT * FROM events ORDER BY id DESC LIMIT 1').get();
+    assert.deepEqual(Object.keys(row), ['id', 'day', 'path', 'ref', 'country', 'lang', 'vid']); assert.equal(row.country, 'SS'); assert.equal(row.ref, 'www.google.com'); assert.equal(row.vid.length, 16); assert.ok(!JSON.stringify(row).includes(c.ip));
   });
   test('users can export and delete their own data', async () => {
     const u = await signup(); await u.c.req('POST', '/api/orders', { service: 'lottery' });
     const ex = await u.c.req('GET', '/api/me/export'); assert.equal(ex.j.orders.length, 1); assert.equal(ex.j.profile.email, u.email);
     assert.equal((await u.c.req('DELETE', '/api/me', { password: 'wrong-password-1' })).s, 401);
     assert.equal((await u.c.req('DELETE', '/api/me', { password: u.password })).s, 200);
-    assert.equal(db.prepare('SELECT COUNT(*) c FROM users WHERE email=?').get(u.email).c, 0);
-    assert.equal(db.prepare('SELECT COUNT(*) c FROM orders WHERE user_id IS NULL').get().c >= 1, true);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS c FROM users WHERE email=?').get(u.email)).c, 0);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS c FROM orders WHERE user_id IS NULL').get()).c >= 1, true);
   });
 });
 

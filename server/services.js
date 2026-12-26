@@ -25,8 +25,10 @@ const mailEnabled = () => Boolean(cfg.mail.url) || !cfg.prod;
 /* ---------- exchange rates ---------- */
 const STALE_AFTER = 48 * 3600;
 let cache = null;
-const row = db.prepare('SELECT ts, body FROM rates WHERE id=1').get();
-if (row) { try { cache = { ts: row.ts, rates: JSON.parse(row.body) }; } catch { cache = null; } }
+async function loadRates() {
+  const row = await db.prepare('SELECT ts, body FROM rates WHERE id=1').get();
+  if (row) { try { cache = { ts: row.ts, rates: JSON.parse(row.body) }; } catch { cache = null; } }
+}
 
 function cleanRates(j) {
   const r = j && (j.rates || j.conversion_rates);
@@ -47,7 +49,7 @@ async function refreshRates() {
     // SAR is pegged to USD; a big jump means bad upstream data, so keep the previous table.
     if (cache && cache.rates.SAR && rates.SAR && Math.abs(rates.SAR / cache.rates.SAR - 1) > 0.1) return false;
     cache = { ts: now(), rates };
-    db.prepare('INSERT INTO rates(id,ts,body) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET ts=excluded.ts, body=excluded.body').run(cache.ts, JSON.stringify(rates));
+    await db.prepare('INSERT INTO rates(id,ts,body) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET ts=excluded.ts, body=excluded.body').run(cache.ts, JSON.stringify(rates));
     return true;
   } catch { return false; }
 }
@@ -70,4 +72,4 @@ function quote(country, wanted) {
 }
 const _setRatesForTest = (rates, ageSeconds = 0) => { cache = rates ? { ts: now() - ageSeconds, rates } : null; };
 
-module.exports = { sendMail, mailEnabled, outbox, refreshRates, quote, _setRatesForTest };
+module.exports = { sendMail, mailEnabled, outbox, loadRates, refreshRates, quote, _setRatesForTest };

@@ -1,46 +1,108 @@
 'use strict';
+// Database access. DATABASE_URL set  -> PostgreSQL (use this online: data survives restarts and redeploys).
+//                  DATABASE_URL empty -> a local SQLite file (development and tests).
+// The same SQL runs on both. Values are always sent as parameters, never joined into the SQL text.
 const fs = require('node:fs');
 const path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const cfg = require('./config');
 
-fs.mkdirSync(path.join(cfg.dataDir, 'uploads'), { recursive: true, mode: 0o700 });
-const db = new DatabaseSync(process.env.DB_FILE || path.join(cfg.dataDir, 'app.db'));
-db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;');
+const kind = cfg.databaseUrl ? 'postgres' : 'sqlite';
+const scope = new AsyncLocalStorage(); // the open transaction of the current request, if any
+let exec, begin, shutdown;
 
-if (db.prepare('PRAGMA user_version').get().user_version < 1) {
-  db.exec(`
-  CREATE TABLE users(
-    id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL, phone TEXT, country TEXT,
-    pw TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN('client','developer','employee','admin','master')),
-    status TEXT NOT NULL CHECK(status IN('pending','active','suspended')), email_ok INTEGER NOT NULL DEFAULT 0,
-    totp_secret TEXT, totp_on INTEGER NOT NULL DEFAULT 0, totp_last INTEGER NOT NULL DEFAULT 0,
-    fails INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, last_login INTEGER);
-  CREATE TABLE sessions(id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    csrf TEXT NOT NULL, created INTEGER NOT NULL, last_seen INTEGER NOT NULL, expires INTEGER NOT NULL);
-  CREATE INDEX sessions_user ON sessions(user_id);
-  CREATE TABLE recovery(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, code TEXT NOT NULL, PRIMARY KEY(user_id,code));
-  CREATE TABLE tokens(hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL, expires INTEGER NOT NULL);
-  CREATE TABLE orders(id INTEGER PRIMARY KEY, ref TEXT NOT NULL UNIQUE, user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    service TEXT NOT NULL, brief TEXT, country TEXT, status TEXT NOT NULL DEFAULT 'new', amount_usd REAL, utm TEXT, created INTEGER NOT NULL, updated INTEGER NOT NULL);
-  CREATE TABLE posts(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, title TEXT NOT NULL, author TEXT NOT NULL,
-    cat TEXT NOT NULL, descr TEXT, img TEXT, status TEXT NOT NULL DEFAULT 'pending', rsum REAL NOT NULL DEFAULT 0, rn INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
-  CREATE TABLE post_ratings(post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, v INTEGER NOT NULL, PRIMARY KEY(post_id,user_id));
-  CREATE TABLE reviews(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, author TEXT NOT NULL, rating INTEGER NOT NULL,
-    body TEXT, status TEXT NOT NULL DEFAULT 'pending', created INTEGER NOT NULL);
-  CREATE TABLE leads(id INTEGER PRIMARY KEY, type TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT, country TEXT, service TEXT, msg TEXT,
-    utm TEXT, status TEXT NOT NULL DEFAULT 'new', created INTEGER NOT NULL);
-  CREATE TABLE events(id INTEGER PRIMARY KEY, day TEXT NOT NULL, path TEXT NOT NULL, ref TEXT, country TEXT, lang TEXT, vid TEXT);
-  CREATE INDEX events_day ON events(day);
-  CREATE TABLE audit(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, actor TEXT, action TEXT NOT NULL, target TEXT, ip TEXT, detail TEXT);
-  CREATE TABLE settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
-  CREATE TABLE rates(id INTEGER PRIMARY KEY CHECK(id=1), ts INTEGER NOT NULL, body TEXT NOT NULL);
-  PRAGMA user_version=1;`);
+if (kind === 'postgres') {
+  const { Pool, types } = require('pg');
+  types.setTypeParser(20, Number);   // bigint: ids, counts and unix times all fit in a JS number
+  types.setTypeParser(1700, Number); // numeric
+  const pool = new Pool({ connectionString: cfg.databaseUrl, max: cfg.dbPool, idleTimeoutMillis: 30000, connectionTimeoutMillis: 15000 });
+  pool.on('error', (e) => console.error(JSON.stringify({ level: 'error', msg: 'idle database connection failed', detail: e.message })));
+  const cache = new Map();
+  const numbered = (sql) => { let s = cache.get(sql); if (!s) { let i = 0; s = sql.replace(/\?/g, () => `$${++i}`); cache.set(sql, s); } return s; };
+  exec = async (sql, args) => { const r = await (scope.getStore() || pool).query(numbered(sql), args); return { rows: r.rows, changes: r.rowCount }; };
+  begin = async (fn) => {
+    const c = await pool.connect();
+    try { await c.query('BEGIN'); const out = await scope.run(c, fn); await c.query('COMMIT'); c.release(); return out; }
+    catch (e) { try { await c.query('ROLLBACK'); c.release(); } catch (x) { c.release(x); } throw e; }
+  };
+  shutdown = () => pool.end();
+} else {
+  const { DatabaseSync } = require('node:sqlite');
+  fs.mkdirSync(cfg.dataDir, { recursive: true, mode: 0o700 });
+  const file = new DatabaseSync(process.env.DB_FILE || path.join(cfg.dataDir, 'app.db'));
+  file.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;');
+  let turn = Promise.resolve(); // one connection, so work outside a transaction waits until the open one is finished
+  const queue = (fn) => { const p = turn.then(fn); turn = p.then(() => {}, () => {}); return p; };
+  const run = (sql, args) => { const s = file.prepare(sql); if (s.columns().length) { const rows = s.all(...args); return { rows, changes: rows.length }; } return { rows: [], changes: Number(s.run(...args).changes) }; };
+  exec = async (sql, args) => (scope.getStore() ? run(sql, args) : queue(() => run(sql, args)));
+  begin = (fn) => queue(async () => {
+    file.exec('BEGIN IMMEDIATE');
+    try { const out = await scope.run(file, fn); file.exec('COMMIT'); return out; } catch (e) { file.exec('ROLLBACK'); throw e; }
+  });
+  shutdown = async () => file.close();
 }
 
-const now = () => Math.floor(Date.now() / 1000);
-const tx = (fn) => {
-  db.exec('BEGIN IMMEDIATE');
-  try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
+const db = {
+  prepare: (sql) => ({
+    get: async (...a) => (await exec(sql, a)).rows[0],
+    all: async (...a) => (await exec(sql, a)).rows,
+    run: async (...a) => ({ changes: (await exec(sql, a)).changes }),
+  }),
 };
-module.exports = { db, now, tx };
+const tx = (fn) => (scope.getStore() ? fn() : begin(fn));
+const now = () => Math.floor(Date.now() / 1000);
+
+/* ---------- schema: each migration runs once, in order, inside a transaction ---------- */
+const ID = kind === 'postgres' ? 'BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY' : 'INTEGER PRIMARY KEY';
+const REF = kind === 'postgres' ? 'BIGINT' : 'INTEGER';
+const BYTES = kind === 'postgres' ? 'BYTEA' : 'BLOB';
+const NUM = kind === 'postgres' ? 'DOUBLE PRECISION' : 'REAL';
+const MIGRATIONS = [
+  [
+    `CREATE TABLE IF NOT EXISTS users(id ${ID}, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, phone TEXT, country TEXT, pw TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN('client','developer','employee','admin','master')), status TEXT NOT NULL CHECK(status IN('pending','active','suspended')),
+      email_ok INTEGER NOT NULL DEFAULT 0, totp_secret TEXT, totp_on INTEGER NOT NULL DEFAULT 0, totp_last BIGINT NOT NULL DEFAULT 0,
+      fails INTEGER NOT NULL DEFAULT 0, locked_until BIGINT NOT NULL DEFAULT 0, created BIGINT NOT NULL, last_login BIGINT)`,
+    `CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, user_id ${REF} NOT NULL REFERENCES users(id) ON DELETE CASCADE, csrf TEXT NOT NULL, created BIGINT NOT NULL, last_seen BIGINT NOT NULL, expires BIGINT NOT NULL)`,
+    'CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)',
+    `CREATE TABLE IF NOT EXISTS recovery(user_id ${REF} NOT NULL REFERENCES users(id) ON DELETE CASCADE, code TEXT NOT NULL, PRIMARY KEY(user_id,code))`,
+    `CREATE TABLE IF NOT EXISTS tokens(hash TEXT PRIMARY KEY, user_id ${REF} NOT NULL REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL, expires BIGINT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS orders(id ${ID}, ref TEXT NOT NULL UNIQUE, user_id ${REF} REFERENCES users(id) ON DELETE SET NULL, service TEXT NOT NULL, brief TEXT, country TEXT,
+      status TEXT NOT NULL DEFAULT 'new', amount_usd ${NUM}, utm TEXT, created BIGINT NOT NULL, updated BIGINT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS posts(id ${ID}, user_id ${REF} NOT NULL REFERENCES users(id) ON DELETE CASCADE, title TEXT NOT NULL, author TEXT NOT NULL, cat TEXT NOT NULL, descr TEXT, img TEXT,
+      status TEXT NOT NULL DEFAULT 'pending', rsum INTEGER NOT NULL DEFAULT 0, rn INTEGER NOT NULL DEFAULT 0, created BIGINT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS post_ratings(post_id ${REF} NOT NULL REFERENCES posts(id) ON DELETE CASCADE, user_id ${REF} NOT NULL REFERENCES users(id) ON DELETE CASCADE, v INTEGER NOT NULL, PRIMARY KEY(post_id,user_id))`,
+    `CREATE TABLE IF NOT EXISTS reviews(id ${ID}, user_id ${REF} NOT NULL REFERENCES users(id) ON DELETE CASCADE, author TEXT NOT NULL, rating INTEGER NOT NULL, body TEXT, status TEXT NOT NULL DEFAULT 'pending', created BIGINT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS leads(id ${ID}, type TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT, country TEXT, service TEXT, msg TEXT, utm TEXT, status TEXT NOT NULL DEFAULT 'new', created BIGINT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS events(id ${ID}, day TEXT NOT NULL, path TEXT NOT NULL, ref TEXT, country TEXT, lang TEXT, vid TEXT)`,
+    'CREATE INDEX IF NOT EXISTS events_day ON events(day)',
+    `CREATE TABLE IF NOT EXISTS audit(id ${ID}, ts BIGINT NOT NULL, actor TEXT, action TEXT NOT NULL, target TEXT, ip TEXT, detail TEXT)`,
+    'CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS rates(id INTEGER PRIMARY KEY CHECK(id=1), ts BIGINT NOT NULL, body TEXT NOT NULL)',
+  ],
+  [
+    // Order assignment, messages on an order, images kept in the database, and device names for the session list.
+    `ALTER TABLE orders ADD COLUMN assigned_to ${REF} REFERENCES users(id) ON DELETE SET NULL`,
+    'CREATE INDEX IF NOT EXISTS orders_user ON orders(user_id)',
+    'CREATE INDEX IF NOT EXISTS orders_assigned ON orders(assigned_to)',
+    `CREATE TABLE order_notes(id ${ID}, order_id ${REF} NOT NULL REFERENCES orders(id) ON DELETE CASCADE, user_id ${REF} REFERENCES users(id) ON DELETE SET NULL, author TEXT NOT NULL, staff INTEGER NOT NULL DEFAULT 0,
+      internal INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL, created BIGINT NOT NULL)`,
+    'CREATE INDEX order_notes_order ON order_notes(order_id)',
+    `CREATE TABLE media(name TEXT PRIMARY KEY, body ${BYTES} NOT NULL, created BIGINT NOT NULL)`,
+    'ALTER TABLE sessions ADD COLUMN ua TEXT',
+  ],
+];
+async function migrate() {
+  await tx(async () => {
+    if (kind === 'postgres') await db.prepare('SELECT pg_advisory_xact_lock(727401)').get(); // two servers starting together take turns
+    await db.prepare('CREATE TABLE IF NOT EXISTS schema_version(v INTEGER NOT NULL)').run();
+    const row = await db.prepare('SELECT MAX(v) AS v FROM schema_version').get();
+    for (let i = Number(row.v || 0); i < MIGRATIONS.length; i++) {
+      for (const sql of MIGRATIONS[i]) await db.prepare(sql).run();
+      await db.prepare('INSERT INTO schema_version(v) VALUES(?)').run(i + 1);
+    }
+  });
+}
+const ready = migrate();
+ready.catch(() => {}); // reported by whoever awaits it (server start, scripts, tests)
+module.exports = { db, now, tx, ready, kind, close: () => shutdown() };
