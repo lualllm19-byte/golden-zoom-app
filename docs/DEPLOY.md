@@ -31,7 +31,9 @@ Open `/healthz`: it must say `"database":"postgres"`.
 ## 4. Email (optional)
 
 Without email, new accounts work without confirmation and the Admin copies password links from People.
-To send them automatically, create an account with an email provider that has a JSON API and set `MAIL_API_URL`, `MAIL_API_KEY` and `MAIL_FROM`.
+To send them automatically, create a free Brevo account with the contact email, make an API key there and add it in Render as `BREVO_API_KEY`.
+Set `MAIL_FROM` once you own a domain and have confirmed it in Brevo; until then messages may land in Spam.
+Another provider with a JSON API works through `MAIL_API_URL`, `MAIL_API_KEY` and `MAIL_FROM`.
 
 ## 5. Look after it
 

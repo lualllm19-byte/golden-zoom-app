@@ -80,13 +80,14 @@ async function makeLink(uid, kind, hours, pathName) {
   return `${cfg.baseUrl}${pathName}?t=${tok}`;
 }
 async function mailToken(uid, email, kind, hours, subject, body, pathName) {
-  if (!limiters.mail.hit(`${kind}:${email}`).ok) return;
+  if (!limiters.mail.hit(`${kind}:${email}`).ok) return false;
   const link = await makeLink(uid, kind, hours, pathName);
-  await sendMail({ to: email, subject, text: `${body}\n\n${link}\n\nIf you did not expect this message, ignore it.\nGolden Zoom` });
+  return sendMail({ to: email, subject, text: `${body}\n\n${link}\n\nIf you did not expect this message, ignore it.\nGolden Zoom` });
 }
+const sendVerify = (uid, email, name) => mailToken(uid, email, 'verify', 24, 'Confirm your email', `Hello ${name},\nconfirm your email to activate your Golden Zoom account.`, '/app/verify/');
 // Lets a new or locked-out person choose a password. Returns the link only when it could not be emailed.
 async function inviteOrReset(u, subject, body) {
-  if (mailEnabled()) { await mailToken(u.id, u.email, 'reset', 72, subject, `Hello ${u.name},\n${body}`, '/app/reset/'); return null; }
+  if (mailEnabled() && await mailToken(u.id, u.email, 'reset', 72, subject, `Hello ${u.name},\n${body}`, '/app/reset/')) return null;
   return makeLink(u.id, 'reset', 72, '/app/reset/');
 }
 const takeToken = async (tok, kind) => {
@@ -144,7 +145,7 @@ route('POST', '/auth/register', async (c) => {
   if (!exists) {
     const r = await db.prepare("INSERT INTO users(email,name,phone,country,pw,role,status,created) VALUES(?,?,?,?,?,?,'active',?) ON CONFLICT(email) DO NOTHING RETURNING id")
       .get(email, name, phone, country, pw, kind, now());
-    if (r && mailEnabled()) await mailToken(r.id, email, 'verify', 24, 'Confirm your email', `Hello ${name},\nconfirm your email to activate your Golden Zoom account.`, '/app/verify/');
+    if (r && mailEnabled()) await sendVerify(r.id, email, name);
   }
   return { ok: true, confirm: mailEnabled() }; // identical answer either way: no account discovery
 });
@@ -169,7 +170,10 @@ route('POST', '/auth/login', async (c) => {
     throw new HttpError(401, 'invalid_credentials');
   };
   if (!(await S.verifyPassword(password, u.pw))) await fail();
-  if (!u.email_ok && mailEnabled()) throw new HttpError(403, 'email_not_verified');
+  if (!u.email_ok && mailEnabled()) { // the password is right: send a fresh link, which also covers accounts made before email was connected
+    await sendVerify(u.id, email, u.name);
+    throw new HttpError(403, 'email_not_verified');
+  }
   if (u.status !== 'active') throw new HttpError(403, u.status === 'pending' ? 'account_pending' : 'account_suspended');
   if (u.totp_on) {
     const code = typeof c.body.code === 'string' ? c.body.code.replace(/\s/g, '') : '';

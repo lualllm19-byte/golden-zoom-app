@@ -5,17 +5,25 @@ const { currencyFor } = require('./countries');
 
 /* ---------- mail (HTTP API provider; logs to an in-memory outbox outside production) ---------- */
 const outbox = [];
+// Shapes one message for the provider in use.
+function mailRequest(m, { to, subject, text }) {
+  if (m.kind !== 'brevo') return { headers: { Authorization: `Bearer ${m.key}` }, body: { from: m.from, to, subject, text } };
+  const p = /^\s*(.*?)\s*<([^>]+)>\s*$/.exec(m.from);
+  return { headers: { 'api-key': m.key }, body: { sender: p ? { name: p[1] || 'Golden Zoom', email: p[2] } : { name: 'Golden Zoom', email: m.from.trim() }, to: [{ email: to }], subject, textContent: text } };
+}
 async function sendMail({ to, subject, text }) {
   if (cfg.mail.url) {
     try {
+      const q = mailRequest(cfg.mail, { to, subject, text });
       const r = await fetch(cfg.mail.url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.mail.key}` },
-        body: JSON.stringify({ from: cfg.mail.from, to, subject, text }),
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...q.headers },
+        body: JSON.stringify(q.body),
         signal: AbortSignal.timeout(8000),
       });
+      if (!r.ok) console.error(JSON.stringify({ t: new Date().toISOString(), mail: 'refused', s: r.status })); // status only: no address, no key
       return r.ok;
-    } catch { return false; }
+    } catch { console.error(JSON.stringify({ t: new Date().toISOString(), mail: 'unreachable' })); return false; }
   }
   if (!cfg.prod) { outbox.push({ to, subject, text }); return true; }
   return false;
@@ -72,4 +80,4 @@ function quote(country, wanted) {
 }
 const _setRatesForTest = (rates, ageSeconds = 0) => { cache = rates ? { ts: now() - ageSeconds, rates } : null; };
 
-module.exports = { sendMail, mailEnabled, outbox, loadRates, refreshRates, quote, _setRatesForTest };
+module.exports = { sendMail, mailRequest, mailEnabled, outbox, loadRates, refreshRates, quote, _setRatesForTest };

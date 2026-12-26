@@ -16,6 +16,7 @@ COPY --from=builder /app/package.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server ./server
+COPY --from=builder /app/site/config.json ./site/config.json
 RUN mkdir -p /app/data && chown -R node:node /app/data
 USER node
 EXPOSE 8080

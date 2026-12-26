@@ -6,7 +6,7 @@ const GZ = (() => {
   const T = (en, arabic) => (ar ? arabic : en);
   const ERR = {
     invalid_credentials: ['Email or password is not correct.', 'البريد أو كلمة المرور غير صحيحة.'], locked: ['Too many attempts. Wait 15 minutes, then try again.', 'محاولات كثيرة. انتظر 15 دقيقة ثم حاول مجدداً.'],
-    email_not_verified: ['Confirm your email first. We sent you a link.', 'أكّد بريدك أولاً. أرسلنا لك رابطاً.'], account_pending: ['Your account is waiting for the Admin to approve it.', 'حسابك بانتظار موافقة المدير.'], account_suspended: ['This account is suspended. Contact Golden Zoom.', 'هذا الحساب موقوف. تواصل مع جولدن زوم.'],
+    email_not_verified: ['Confirm your email first. We sent you a link. Look in Spam too.', 'أكّد بريدك أولاً. أرسلنا لك رابطاً. ابحث أيضاً في الرسائل غير المرغوبة.'], account_pending: ['Your account is waiting for the Admin to approve it.', 'حسابك بانتظار موافقة المدير.'], account_suspended: ['This account is suspended. Contact Golden Zoom.', 'هذا الحساب موقوف. تواصل مع جولدن زوم.'],
     rate_limited: ['Too many requests. Wait a little, then try again.', 'طلبات كثيرة. انتظر قليلاً ثم حاول مجدداً.'], password_too_short: ['Use at least 10 characters for the password.', 'استخدم 10 أحرف على الأقل لكلمة المرور.'], password_too_common: ['That password is too easy to guess. Choose another.', 'كلمة المرور سهلة التخمين. اختر غيرها.'],
     password_has_email: ['The password must not contain your email name.', 'يجب ألا تحتوي كلمة المرور على اسم بريدك.'], invalid_email: ['Enter a valid email address.', 'أدخل بريداً إلكترونياً صحيحاً.'], invalid_name: ['Enter your full name.', 'أدخل اسمك الكامل.'], invalid_phone: ['Enter a valid phone number.', 'أدخل رقم هاتف صحيحاً.'],
     invalid_token: ['This link has expired or was already used. Ask for a new one.', 'انتهت صلاحية الرابط أو استُخدم من قبل. اطلب رابطاً جديداً.'], invalid_code: ['That code is not correct. Check the time on your phone and try again.', 'الرمز غير صحيح. تحقق من الوقت في هاتفك وحاول مجدداً.'], forbidden: ['Your role does not allow this.', 'دورك لا يسمح بهذا الإجراء.'],
@@ -127,7 +127,7 @@ if (document.body.dataset.page !== 'dashboard') (async () => {
       onSubmit($('#up'), $('#rm'), async () => {
         need($('#rk'), $('#rm'));
         const body = { kind: val('#rk1'), name: val('#rn'), email: val('#re'), phone: val('#rp'), password: val('#rw') }, j = await api('/auth/register', 'POST', body);
-        if (j.confirm) { $('#up').reset(); return say($('#rm'), T('Almost done. Open the link we sent to your email.', 'اقتربنا. افتح الرابط الذي أرسلناه إلى بريدك.'), true); }
+        if (j.confirm) { $('#up').reset(); return say($('#rm'), T('Almost done. Open the link we sent to your email. If you do not see it, look in Spam.', 'اقتربنا. افتح الرابط الذي أرسلناه إلى بريدك. إن لم تجده فابحث في الرسائل غير المرغوبة.'), true); }
         try { await api('/auth/login', 'POST', body); go('app/dashboard/'); } catch { show('in'); $('#le').value = body.email; say($('#lm'), T('If you already had an account, sign in with your old password.', 'إن كان لديك حساب من قبل فسجّل الدخول بكلمة المرور القديمة.'), true); }
       });
       onSubmit($('#fg'), $('#fm'), async () => { await api('/auth/forgot', 'POST', { email: val('#fe') }); say($('#fm'), T('If that email has an account, the link is on its way.', 'إن كان لهذا البريد حساب فالرابط في الطريق إليه.'), true); });

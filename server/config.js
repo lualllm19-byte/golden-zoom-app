@@ -7,6 +7,8 @@ const onRender = Boolean(e.RENDER); // set by Render on every service
 const root = path.resolve(__dirname, '..');
 const list = (s, d) => new Set((s || d).split(',').map((x) => x.trim().toUpperCase()).filter(Boolean));
 
+const brevoKey = (e.BREVO_API_KEY || '').trim();
+
 const cfg = Object.freeze({
   prod,
   root,
@@ -26,7 +28,13 @@ const cfg = Object.freeze({
   ratesUrl: e.RATES_URL || 'https://open.er-api.com/v6/latest/USD',
   disableRatesFetch: e.DISABLE_RATES_FETCH === '1',
   unreliable: list(e.UNRELIABLE_CURRENCIES, 'SSP,SDG,SYP,LBP,VES,ZWL,YER,CUP,IRR,ARS'),
-  mail: { url: e.MAIL_API_URL || '', key: e.MAIL_API_KEY || '', from: e.MAIL_FROM || '' },
+  // Brevo needs only BREVO_API_KEY. MAIL_API_URL is for any other provider that accepts { from, to, subject, text } with a bearer key.
+  mail: {
+    kind: brevoKey ? 'brevo' : 'json',
+    url: brevoKey ? (e.BREVO_API_URL || 'https://api.brevo.com/v3/smtp/email') : (e.MAIL_API_URL || ''),
+    key: brevoKey || e.MAIL_API_KEY || '',
+    from: e.MAIL_FROM || `Golden Zoom <${require('../site/config.json').contactEmail}>`,
+  },
   scryptN: Number(e.SCRYPT_N) || 32768,
 });
 

@@ -389,3 +389,18 @@ describe('pricing in local currency', () => {
     svc._setRatesForTest(null); r = (await q('KE')).j; assert.equal(r.mode, 'usd'); assert.equal(r.sar, 3.75);
   });
 });
+
+describe('email provider', () => {
+  test('Brevo gets its own header and message shape', () => {
+    const q = svc.mailRequest({ kind: 'brevo', key: 'k', from: 'Golden Zoom <a@b.example>' }, { to: 'c@d.example', subject: 'S', text: 'T' });
+    assert.deepEqual(q, { headers: { 'api-key': 'k' }, body: { sender: { name: 'Golden Zoom', email: 'a@b.example' }, to: [{ email: 'c@d.example' }], subject: 'S', textContent: 'T' } });
+  });
+  test('signing in before confirming sends a fresh link', async () => {
+    const c = client(), email = 'late@example.com', password = 'Quiet-River-4821';
+    await c.req('POST', '/api/auth/register', { name: 'Late Person', email, password, phone: '+966501234567', country: 'SA' });
+    const first = token(email);
+    const r = await c.req('POST', '/api/auth/login', { email, password });
+    assert.equal(r.s, 403);
+    assert.ok(first && token(email) !== first);
+  });
+});
