@@ -140,6 +140,15 @@ if (document.body.dataset.page !== 'dashboard') (async () => {
     },
   };
 
+  /* examples: open the picture on top of the page; without a script the link opens the file */
+  D.addEventListener('click', (e) => {
+    const a = e.target.closest?.('a.zoom'); if (!a || e.ctrlKey || e.metaKey || !window.HTMLDialogElement) return;
+    e.preventDefault();
+    const d = D.createElement('dialog'), i = new Image(), p = D.createElement('p'), b = D.createElement('button');
+    d.className = 'view'; i.src = a.href; i.alt = $('img', a).alt; p.textContent = $('b', a.parentNode).textContent; b.className = 'btn'; b.textContent = T('Close', 'إغلاق');
+    d.append(i, p, b); D.body.append(d); d.addEventListener('close', () => { d.remove(); a.focus(); }); d.addEventListener('click', (x) => { if (x.target !== i) d.close(); }); d.showModal();
+  });
+
   await loadMe();
   if (S.me && $('#sin')) { $('#sin').textContent = T('Dashboard', 'لوحة العمل'); $('#sin').href = `/${L}/app/dashboard/`; }
   try { SET = await api('/settings'); } catch { /* the page keeps its built-in prices */ }

@@ -51,6 +51,8 @@ const styles = [];
   }
 })(path.join(here, 'assets'));
 for (const [r, p] of styles) add(r, Buffer.from(fs.readFileSync(p, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\{\{asset:([^}]+)\}\}/g, (_, a) => asset(a)).replace(/\n+/g, '')));
+// {{shot:name|alt|title|text}} -> example of our work that opens larger when pressed
+const shot = (spec) => { const [name, alt, title, text] = spec.split('|'); return `<figure><a class="zoom" href="${asset(`img/${name}.jpg`)}">${picture(`${name}|(max-width:760px) 100vw, 33vw|${alt}`)}</a><figcaption><b>${title}</b>${text}</figcaption></figure>`; };
 // {{pic:name|sizes|alt|first}} -> responsive picture from the real project photos
 function picture(spec) {
   const [name, sizes, alt, first] = spec.split('|');
@@ -99,7 +101,7 @@ function jsonld(lang, page) {
 
 /* ---------- render pages ---------- */
 const layout = rd('templates/layout.html');
-const fill = (s, vars) => s.replace(/\{\{pic:([^}]+)\}\}/g, (_, p) => picture(p)).replace(/\{\{asset:([^}]+)\}\}/g, (_, p) => asset(p)).replace(/\{\{(\w+)\}\}/g, (m, k) => (k in vars ? vars[k] : m));
+const fill = (s, vars) => s.replace(/\{\{shot:([^}]+)\}\}/g, (_, p) => shot(p)).replace(/\{\{pic:([^}]+)\}\}/g, (_, p) => picture(p)).replace(/\{\{asset:([^}]+)\}\}/g, (_, p) => asset(p)).replace(/\{\{(\w+)\}\}/g, (m, k) => (k in vars ? vars[k] : m));
 const common = { base: BASE, legalName: conf.legalName, contactEmail: conf.contactEmail, privacyEmail: conf.privacyEmail, securityEmail: conf.securityEmail, jurisdiction: conf.jurisdiction, address: conf.address };
 const sitemap = [];
 for (const [id, m] of Object.entries(meta)) {
